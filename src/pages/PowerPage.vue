@@ -89,7 +89,7 @@ const pillText = computed(() => {
 
 <style scoped>
 .page-title {
-  font-size: 18px;
+  font-size: 1.286rem;
   font-weight: 600;
   margin-bottom: 16px;
 }
@@ -105,7 +105,7 @@ const pillText = computed(() => {
   display: inline-flex;
   align-items: center;
   margin-top: 6px;
-  font-size: 12px;
+  font-size: 0.857rem;
   color: var(--accent);
 }
 </style>

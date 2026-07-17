@@ -62,7 +62,7 @@ function hide(): void {
 }
 
 .brand-name {
-  font-size: 13px;
+  font-size: 0.929rem;
   font-weight: 500;
 }
 

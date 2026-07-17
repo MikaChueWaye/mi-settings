@@ -27,17 +27,17 @@ defineProps<{
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #565c6b;
+  background: var(--dot-idle);
   transition: background-color var(--transition), box-shadow var(--transition);
 }
 
 .pill.active .dot {
   background: var(--accent);
-  box-shadow: 0 0 8px rgba(122, 162, 255, 0.65);
+  box-shadow: 0 0 8px var(--accent-glow);
 }
 
 .text {
-  font-size: 13px;
+  font-size: 0.929rem;
   color: var(--muted);
   transition: color var(--transition);
 }

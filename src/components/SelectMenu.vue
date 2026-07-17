@@ -1,18 +1,20 @@
-<script setup lang="ts">
+<script setup lang="ts" generic="T extends string | number">
 import type { SelectOption } from "../types";
 
-defineProps<{
-  modelValue: number;
-  options: SelectOption[];
+const props = defineProps<{
+  modelValue: T;
+  options: SelectOption<T>[];
   disabled?: boolean;
 }>();
 
 const emit = defineEmits<{
-  (e: "update:modelValue", value: number): void;
+  (e: "update:modelValue", value: T): void;
 }>();
 
 function onChange(event: Event): void {
-  emit("update:modelValue", Number((event.target as HTMLSelectElement).value));
+  const raw = (event.target as HTMLSelectElement).value;
+  const option = props.options.find((o) => String(o.value) === raw);
+  if (option) emit("update:modelValue", option.value);
 }
 </script>
 
@@ -53,7 +55,7 @@ select {
   min-width: 132px;
   padding: 6px 32px 6px 12px;
   font: inherit;
-  font-size: 13px;
+  font-size: 0.929rem;
   color: var(--text);
   background: var(--control-bg);
   border: 1px solid var(--hairline);
@@ -63,7 +65,7 @@ select {
 }
 
 select:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--control-hover);
 }
 
 select:focus-visible {
@@ -77,7 +79,7 @@ select:disabled {
 }
 
 select option {
-  background: #14171f;
+  background: var(--menu-bg);
   color: var(--text);
 }
 

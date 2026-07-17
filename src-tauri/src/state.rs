@@ -1,6 +1,7 @@
 //! Shared application state, the `Status` payload, and the status
 //! build/emit helpers used by every mutation path.
 
+use std::collections::HashMap;
 use std::sync::mpsc::Sender;
 use std::sync::Mutex;
 
@@ -9,8 +10,10 @@ use tauri::menu::CheckMenuItem;
 use tauri::{AppHandle, Emitter, Manager, Wry};
 use tauri_plugin_autostart::ManagerExt;
 
+use crate::appearance::Appearance;
 use crate::power;
 use crate::settings::Settings;
+use crate::tweaks::CustomTweak;
 
 pub const LOCK_ERR: &str = "state mutex poisoned";
 
@@ -37,6 +40,16 @@ pub struct InnerState {
     pub caffeine_tx: Sender<bool>,
     pub tray_smart_lid: Option<CheckMenuItem<Wry>>,
     pub tray_caffeine: Option<CheckMenuItem<Wry>>,
+    /// Custom tweaks, mirrored to tweaks.json (lastResult stays in-memory).
+    pub tweaks: Vec<CustomTweak>,
+    /// Armed rule id -> last observed trigger truth. Absent = not evaluated
+    /// yet, so the next watcher tick applies the current side (this is how
+    /// armed rules get applied once at startup).
+    pub rule_states: HashMap<String, bool>,
+    pub appearance: Appearance,
+    /// Pinned-tweak id -> tray check item, refreshed atomically on every
+    /// tray menu rebuild.
+    pub tray_tweak_items: HashMap<String, CheckMenuItem<Wry>>,
 }
 
 pub struct AppState {
@@ -44,7 +57,13 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new(settings: Settings, external_displays: u32, caffeine_tx: Sender<bool>) -> Self {
+    pub fn new(
+        settings: Settings,
+        external_displays: u32,
+        caffeine_tx: Sender<bool>,
+        tweaks: Vec<CustomTweak>,
+        appearance: Appearance,
+    ) -> Self {
         Self {
             inner: Mutex::new(InnerState {
                 smart_lid: settings.smart_lid,
@@ -55,6 +74,10 @@ impl AppState {
                 caffeine_tx,
                 tray_smart_lid: None,
                 tray_caffeine: None,
+                tweaks,
+                rule_states: HashMap::new(),
+                appearance,
+                tray_tweak_items: HashMap::new(),
             }),
         }
     }
@@ -101,4 +124,27 @@ pub fn emit_status(app: &AppHandle) -> Result<Status, String> {
     app.emit("status", status.clone())
         .map_err(|e| format!("failed to emit status event: {e}"))?;
     Ok(status)
+}
+
+/// Snapshot the tweak list (lastResult included), re-sync the pinned tray
+/// check items, emit the `tweaks` event, and return the list. Call after
+/// every tweak mutation, rule fire, or tray toggle.
+pub fn emit_tweaks(app: &AppHandle) -> Result<Vec<CustomTweak>, String> {
+    let (list, items) = {
+        let state = app.state::<AppState>();
+        let inner = state.inner.lock().map_err(|_| LOCK_ERR.to_string())?;
+        (inner.tweaks.clone(), inner.tray_tweak_items.clone())
+    };
+
+    for (id, item) in &items {
+        if let Some(tweak) = list.iter().find(|t| &t.id == id) {
+            if let Err(e) = item.set_checked(tweak.enabled) {
+                eprintln!("mi-settings: tray tweak '{id}' sync failed: {e}");
+            }
+        }
+    }
+
+    app.emit("tweaks", list.clone())
+        .map_err(|e| format!("failed to emit tweaks event: {e}"))?;
+    Ok(list)
 }

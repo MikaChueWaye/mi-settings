@@ -1,9 +1,21 @@
 <script setup lang="ts">
+import { onMounted, ref } from "vue";
+import { getVersion } from "@tauri-apps/api/app";
 import { useStatus } from "../composables/useStatus";
 import SettingCard from "../components/SettingCard.vue";
 import ToggleSwitch from "../components/ToggleSwitch.vue";
 
 const { status, setAutostart } = useStatus();
+
+const version = ref("");
+
+onMounted(async () => {
+  try {
+    version.value = `v${await getVersion()}`;
+  } catch (err) {
+    console.error("getVersion failed:", err);
+  }
+});
 </script>
 
 <template>
@@ -23,7 +35,7 @@ const { status, setAutostart } = useStatus();
       </SettingCard>
 
       <SettingCard title="About" caption="A minimalist Windows tweaks hub.">
-        <span class="about">Mi-Settings v0.1.0</span>
+        <span class="about">Mi-Settings {{ version }}</span>
       </SettingCard>
     </div>
   </div>
@@ -31,7 +43,7 @@ const { status, setAutostart } = useStatus();
 
 <style scoped>
 .page-title {
-  font-size: 18px;
+  font-size: 1.286rem;
   font-weight: 600;
   margin-bottom: 16px;
 }
@@ -44,7 +56,7 @@ const { status, setAutostart } = useStatus();
 }
 
 .about {
-  font-size: 12.5px;
+  font-size: 0.893rem;
   color: var(--muted);
 }
 </style>

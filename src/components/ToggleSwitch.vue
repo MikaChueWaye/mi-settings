@@ -33,7 +33,7 @@ function toggle(): void {
   width: 44px;
   height: 24px;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.1);
+  background: var(--toggle-off);
   border: 1px solid var(--hairline);
   transition: background-color var(--transition), border-color var(--transition);
 }
@@ -60,7 +60,7 @@ function toggle(): void {
 }
 
 .toggle.on .knob {
-  background: #0d0f14;
+  background: var(--on-accent);
   transform: translate(20px, -50%);
 }
 </style>

@@ -1,13 +1,19 @@
 //! Mi-Settings backend assembly: plugins, managed state, tray, window
 //! chrome, watcher thread, and the lid-action safety restore on exit.
 
+mod appearance;
 mod caffeine;
 mod commands;
 mod display;
 mod power;
+mod registry;
+mod script;
 mod settings;
 mod state;
 mod tray;
+mod trayicon;
+mod triggers;
+mod tweaks;
 mod watcher;
 
 use tauri::Manager;
@@ -23,16 +29,25 @@ pub fn run() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--hidden"]),
         ))
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let handle = app.handle().clone();
 
             let loaded = settings::load(&handle);
+            let tweak_list = tweaks::load(&handle);
+            let appearance_cfg = appearance::load(&handle);
             let external = display::count_external().unwrap_or_else(|e| {
                 eprintln!("mi-settings: initial display detection failed: {e}");
                 0
             });
             let caffeine_tx = caffeine::spawn();
-            app.manage(state::AppState::new(loaded, external, caffeine_tx));
+            app.manage(state::AppState::new(
+                loaded,
+                external,
+                caffeine_tx,
+                tweak_list,
+                appearance_cfg.clone(),
+            ));
 
             // Smart Lid was ON last session: enforce the desired action now.
             if loaded.smart_lid {
@@ -48,7 +63,11 @@ pub fn run() {
                 }
             }
 
-            tray::setup(&handle, loaded.smart_lid)?;
+            tray::setup(&handle)?;
+
+            // Apply the persisted appearance (backdrop effects + tray icon)
+            // now that both the window and the tray exist.
+            appearance::apply(&handle, &appearance_cfg);
 
             if let Some(window) = app.get_webview_window("main") {
                 let hidden = std::env::args().any(|arg| arg == "--hidden");
@@ -58,6 +77,10 @@ pub fn run() {
                 }
             }
 
+            // Arm rules: rule_states starts empty, so the watcher's first
+            // tick (it runs immediately, on its own worker thread) evaluates
+            // every enabled rule and applies its current side — the same
+            // startup enforcement Smart Lid gets above.
             watcher::spawn(handle);
             Ok(())
         })
@@ -73,7 +96,14 @@ pub fn run() {
             commands::set_smart_lid,
             commands::set_lid_action,
             commands::set_caffeine,
-            commands::set_autostart
+            commands::set_autostart,
+            commands::list_tweaks,
+            commands::upsert_tweak,
+            commands::delete_tweak,
+            commands::set_tweak_enabled,
+            commands::test_tweak,
+            commands::get_appearance,
+            commands::set_appearance
         ])
         .build(tauri::generate_context!())
         .expect("error while building Mi-Settings")

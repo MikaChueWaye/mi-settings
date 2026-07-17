@@ -3,8 +3,15 @@ import { ref } from "vue";
 import Titlebar from "./components/Titlebar.vue";
 import Sidebar from "./components/Sidebar.vue";
 import PowerPage from "./pages/PowerPage.vue";
+import TweaksPage from "./pages/TweaksPage.vue";
+import AppearancePage from "./pages/AppearancePage.vue";
 import GeneralPage from "./pages/GeneralPage.vue";
+import { useAppearance } from "./composables/useAppearance";
 import type { Page } from "./types";
+
+// Bootstrap theming at startup: loads appearance.json and mirrors it into
+// the CSS variables the whole shell styles itself with.
+useAppearance();
 
 const page = ref<Page>("power");
 </script>
@@ -17,6 +24,8 @@ const page = ref<Page>("power");
       <main class="content">
         <Transition name="page" mode="out-in">
           <PowerPage v-if="page === 'power'" />
+          <TweaksPage v-else-if="page === 'tweaks'" />
+          <AppearancePage v-else-if="page === 'appearance'" />
           <GeneralPage v-else />
         </Transition>
       </main>
@@ -30,6 +39,7 @@ const page = ref<Page>("power");
   display: flex;
   flex-direction: column;
   background: var(--shell-bg);
+  transition: background-color var(--transition);
 }
 
 .shell-body {

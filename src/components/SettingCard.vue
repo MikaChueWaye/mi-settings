@@ -31,13 +31,13 @@ defineProps<{
 }
 
 .card-title {
-  font-size: 14px;
+  font-size: 1rem;
   font-weight: 500;
 }
 
 .card-caption {
   margin-top: 4px;
-  font-size: 12.5px;
+  font-size: 0.893rem;
   line-height: 1.45;
   color: var(--muted);
 }
