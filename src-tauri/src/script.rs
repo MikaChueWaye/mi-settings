@@ -1,5 +1,9 @@
-//! PowerShell runner for custom tweaks: hidden window (CREATE_NO_WINDOW),
-//! 30 s timeout with kill, exit code + stderr captured for `lastResult`.
+//! PowerShell runner: hidden window (CREATE_NO_WINDOW), timeout with
+//! kill, exit code + stderr captured.
+//!
+//! `run` (30 s) shapes human-readable messages for custom tweaks'
+//! `lastResult`; `run_raw` returns trimmed stdout for internal callers
+//! (screen curtain) with a caller-chosen timeout.
 
 use std::io::Read;
 use std::os::windows::process::CommandExt;
@@ -8,18 +12,68 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const TIMEOUT: Duration = Duration::from_secs(30);
+const TWEAK_TIMEOUT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(100);
 const MAX_MESSAGE: usize = 400;
 
-/// Run a PowerShell script and wait for it (max 30 s).
+struct ScriptOutput {
+    success: bool,
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+/// Run a PowerShell script for a custom tweak (max 30 s).
 /// Ok = human-readable success message, Err = failure message
 /// (nonzero exit code + stderr, timeout, or launch error).
 pub fn run(script: &str) -> Result<String, String> {
     if script.trim().is_empty() {
         return Ok("nothing to run (empty script)".to_string());
     }
+    let output = execute(script, TWEAK_TIMEOUT)?;
+    if output.success {
+        let out = output.stdout.trim();
+        if out.is_empty() {
+            Ok("OK (exit code 0)".to_string())
+        } else {
+            Ok(format!("OK: {}", truncate(out)))
+        }
+    } else {
+        let code = output
+            .code
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "unknown".to_string());
+        let err = output.stderr.trim();
+        if err.is_empty() {
+            Err(format!("script failed (exit code {code})"))
+        } else {
+            Err(format!("exit code {code}: {}", truncate(err)))
+        }
+    }
+}
 
+/// Run a known-good internal script and return trimmed stdout.
+pub fn run_raw(script: &str, timeout: Duration) -> Result<String, String> {
+    let output = execute(script, timeout)?;
+    if output.success {
+        Ok(output.stdout.trim().to_string())
+    } else {
+        let err = output.stderr.trim();
+        if err.is_empty() {
+            Err(format!(
+                "exit code {}",
+                output
+                    .code
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "unknown".to_string())
+            ))
+        } else {
+            Err(truncate(err))
+        }
+    }
+}
+
+fn execute(script: &str, timeout: Duration) -> Result<ScriptOutput, String> {
     let mut child = Command::new("powershell")
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script])
         .stdin(Stdio::null())
@@ -41,10 +95,13 @@ pub fn run(script: &str) -> Result<String, String> {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {
-                if started.elapsed() >= TIMEOUT {
+                if started.elapsed() >= timeout {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err("script timed out after 30 s and was killed".to_string());
+                    return Err(format!(
+                        "script timed out after {} s and was killed",
+                        timeout.as_secs()
+                    ));
                 }
                 thread::sleep(POLL);
             }
@@ -52,28 +109,12 @@ pub fn run(script: &str) -> Result<String, String> {
         }
     };
 
-    let stdout_text = stdout_thread.join().unwrap_or_default();
-    let stderr_text = stderr_thread.join().unwrap_or_default();
-
-    if status.success() {
-        let out = stdout_text.trim();
-        if out.is_empty() {
-            Ok("OK (exit code 0)".to_string())
-        } else {
-            Ok(format!("OK: {}", truncate(out)))
-        }
-    } else {
-        let code = status
-            .code()
-            .map(|c| c.to_string())
-            .unwrap_or_else(|| "unknown".to_string());
-        let err = stderr_text.trim();
-        if err.is_empty() {
-            Err(format!("script failed (exit code {code})"))
-        } else {
-            Err(format!("exit code {code}: {}", truncate(err)))
-        }
-    }
+    Ok(ScriptOutput {
+        success: status.success(),
+        code: status.code(),
+        stdout: stdout_thread.join().unwrap_or_default(),
+        stderr: stderr_thread.join().unwrap_or_default(),
+    })
 }
 
 fn drain(pipe: Option<impl Read>) -> String {

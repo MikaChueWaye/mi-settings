@@ -4,8 +4,11 @@
 mod appearance;
 mod caffeine;
 mod commands;
+mod curtain;
 mod display;
+mod hotkeys;
 mod power;
+mod projection;
 mod registry;
 mod script;
 mod settings;
@@ -30,10 +33,15 @@ pub fn run() {
             Some(vec!["--hidden"]),
         ))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
             let handle = app.handle().clone();
 
             let loaded = settings::load(&handle);
+            // Settings owns a map now (not Copy); grab the scalars used
+            // below before the struct moves into AppState::new.
+            let smart_lid_on = loaded.smart_lid;
+            let fallback_action = loaded.fallback_action;
             let tweak_list = tweaks::load(&handle);
             let appearance_cfg = appearance::load(&handle);
             let external = display::count_external().unwrap_or_else(|e| {
@@ -50,8 +58,8 @@ pub fn run() {
             ));
 
             // Smart Lid was ON last session: enforce the desired action now.
-            if loaded.smart_lid {
-                let desired = if external > 0 { 0 } else { loaded.fallback_action };
+            if smart_lid_on {
+                let desired = if external > 0 { 0 } else { fallback_action };
                 match power::write_lid_action(desired) {
                     Ok(()) => {
                         let app_state = handle.state::<state::AppState>();
@@ -81,7 +89,10 @@ pub fn run() {
             // tick (it runs immediately, on its own worker thread) evaluates
             // every enabled rule and applies its current side — the same
             // startup enforcement Smart Lid gets above.
-            watcher::spawn(handle);
+            watcher::spawn(handle.clone());
+
+            // Register every configured global hotkey (built-ins + customs).
+            hotkeys::resync(&handle);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -102,6 +113,9 @@ pub fn run() {
             commands::delete_tweak,
             commands::set_tweak_enabled,
             commands::test_tweak,
+            commands::list_builtins,
+            commands::set_builtin_enabled,
+            commands::configure_builtin,
             commands::get_appearance,
             commands::set_appearance
         ])

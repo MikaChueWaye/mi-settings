@@ -24,28 +24,6 @@ onMounted(async () => {
   <nav class="sidebar">
     <button
       class="nav-item"
-      :class="{ active: active === 'power' }"
-      type="button"
-      @click="emit('navigate', 'power')"
-    >
-      <svg
-        width="16"
-        height="16"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.5"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        aria-hidden="true"
-      >
-        <path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z" />
-      </svg>
-      <span>Power</span>
-    </button>
-
-    <button
-      class="nav-item"
       :class="{ active: active === 'tweaks' }"
       type="button"
       @click="emit('navigate', 'tweaks')"
@@ -66,7 +44,7 @@ onMounted(async () => {
         />
         <path d="m14 7 3 3M5 6v4M19 14v4M10 2v2M7 8H3M21 16h-4M11 3H9" />
       </svg>
-      <span>My Tweaks</span>
+      <span>Tweaks</span>
     </button>
 
     <button

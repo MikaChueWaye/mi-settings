@@ -95,6 +95,9 @@ pub struct CustomTweak {
     pub pin_to_tray: bool,
     #[serde(default)]
     pub enabled: bool,
+    /// Global hotkey, e.g. "Ctrl+Alt+D" (DESIGN3 §B). Persisted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hotkey: Option<String>,
 
     // kind == "script"
     #[serde(default, skip_serializing_if = "Option::is_none")]

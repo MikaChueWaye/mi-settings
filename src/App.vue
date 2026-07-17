@@ -2,7 +2,6 @@
 import { ref } from "vue";
 import Titlebar from "./components/Titlebar.vue";
 import Sidebar from "./components/Sidebar.vue";
-import PowerPage from "./pages/PowerPage.vue";
 import TweaksPage from "./pages/TweaksPage.vue";
 import AppearancePage from "./pages/AppearancePage.vue";
 import GeneralPage from "./pages/GeneralPage.vue";
@@ -13,7 +12,7 @@ import type { Page } from "./types";
 // the CSS variables the whole shell styles itself with.
 useAppearance();
 
-const page = ref<Page>("power");
+const page = ref<Page>("tweaks");
 </script>
 
 <template>
@@ -23,8 +22,7 @@ const page = ref<Page>("power");
       <Sidebar :active="page" @navigate="page = $event" />
       <main class="content">
         <Transition name="page" mode="out-in">
-          <PowerPage v-if="page === 'power'" />
-          <TweaksPage v-else-if="page === 'tweaks'" />
+          <TweaksPage v-if="page === 'tweaks'" />
           <AppearancePage v-else-if="page === 'appearance'" />
           <GeneralPage v-else />
         </Transition>

@@ -1,5 +1,5 @@
-//! Shared application state, the `Status` payload, and the status
-//! build/emit helpers used by every mutation path.
+//! Shared application state, the `Status` / `BuiltinTweak` payloads, and
+//! the build/emit helpers used by every mutation path.
 
 use std::collections::HashMap;
 use std::sync::mpsc::Sender;
@@ -12,12 +12,12 @@ use tauri_plugin_autostart::ManagerExt;
 
 use crate::appearance::Appearance;
 use crate::power;
-use crate::settings::Settings;
-use crate::tweaks::CustomTweak;
+use crate::settings::{BuiltinConfig, Settings, BUILTIN_IDS};
+use crate::tweaks::{CustomTweak, LastResult};
 
 pub const LOCK_ERR: &str = "state mutex poisoned";
 
-/// The single Rust <-> JS payload (camelCase on the wire).
+/// The v1 Rust <-> JS payload (camelCase on the wire).
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
@@ -29,6 +29,18 @@ pub struct Status {
     pub autostart: bool,
 }
 
+/// The v0.3 built-in tweak payload (DESIGN3 §A). Name/description/icon
+/// are frontend constants; only live state travels.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuiltinTweak {
+    pub id: String,
+    pub enabled: bool,
+    pub pin_to_tray: bool,
+    pub hotkey: Option<String>,
+    pub last_result: Option<LastResult>,
+}
+
 /// All mutable app state, guarded by one mutex.
 pub struct InnerState {
     pub smart_lid: bool,
@@ -38,8 +50,15 @@ pub struct InnerState {
     /// Last lid action written by Smart Lid (None = nothing applied yet).
     pub last_applied: Option<u32>,
     pub caffeine_tx: Sender<bool>,
-    pub tray_smart_lid: Option<CheckMenuItem<Wry>>,
-    pub tray_caffeine: Option<CheckMenuItem<Wry>>,
+    /// Screen curtain: panel darkened; brightness to restore on toggle-off.
+    pub screen_curtain: bool,
+    pub prev_brightness: Option<u32>,
+    /// Projection: last commanded topology (true = external-only).
+    pub projection: bool,
+    /// Per-built-in tray pin + hotkey, mirrored to settings.json.
+    pub builtin_config: HashMap<String, BuiltinConfig>,
+    /// Transient built-in outcomes (never persisted).
+    pub builtin_results: HashMap<String, LastResult>,
     /// Custom tweaks, mirrored to tweaks.json (lastResult stays in-memory).
     pub tweaks: Vec<CustomTweak>,
     /// Armed rule id -> last observed trigger truth. Absent = not evaluated
@@ -47,8 +66,9 @@ pub struct InnerState {
     /// armed rules get applied once at startup).
     pub rule_states: HashMap<String, bool>,
     pub appearance: Appearance,
-    /// Pinned-tweak id -> tray check item, refreshed atomically on every
-    /// tray menu rebuild.
+    /// Pinned built-in id -> tray check item (unpinned ids absent).
+    pub tray_builtin_items: HashMap<String, CheckMenuItem<Wry>>,
+    /// Pinned custom-tweak id -> tray check item.
     pub tray_tweak_items: HashMap<String, CheckMenuItem<Wry>>,
 }
 
@@ -72,15 +92,56 @@ impl AppState {
                 caffeine: false,
                 last_applied: None,
                 caffeine_tx,
-                tray_smart_lid: None,
-                tray_caffeine: None,
+                screen_curtain: false,
+                prev_brightness: None,
+                projection: false,
+                builtin_config: settings.builtin_config,
+                builtin_results: HashMap::new(),
                 tweaks,
                 rule_states: HashMap::new(),
                 appearance,
+                tray_builtin_items: HashMap::new(),
                 tray_tweak_items: HashMap::new(),
             }),
         }
     }
+}
+
+/// Persistable snapshot of the settings held in state.
+pub fn settings_snapshot(inner: &InnerState) -> Settings {
+    Settings {
+        smart_lid: inner.smart_lid,
+        fallback_action: inner.fallback_action,
+        builtin_config: inner.builtin_config.clone(),
+    }
+}
+
+/// Current toggle state of a built-in.
+pub fn builtin_enabled(inner: &InnerState, id: &str) -> bool {
+    match id {
+        "smart_lid" => inner.smart_lid,
+        "caffeine" => inner.caffeine,
+        "screen_curtain" => inner.screen_curtain,
+        "projection" => inner.projection,
+        _ => false,
+    }
+}
+
+/// Build the `Vec<BuiltinTweak>` payload in display/tray order.
+pub fn make_builtins(inner: &InnerState) -> Vec<BuiltinTweak> {
+    BUILTIN_IDS
+        .iter()
+        .map(|id| {
+            let config = inner.builtin_config.get(*id).cloned().unwrap_or_default();
+            BuiltinTweak {
+                id: (*id).to_string(),
+                enabled: builtin_enabled(inner, id),
+                pin_to_tray: config.pin_to_tray,
+                hotkey: config.hotkey,
+                last_result: inner.builtin_results.get(*id).cloned(),
+            }
+        })
+        .collect()
 }
 
 /// Build a fresh `Status`: live lid actions from the Power API, cached
@@ -105,25 +166,44 @@ pub fn make_status(app: &AppHandle) -> Result<Status, String> {
 pub fn emit_status(app: &AppHandle) -> Result<Status, String> {
     let status = make_status(app)?;
 
-    let (smart_item, caffeine_item) = {
+    let items = {
         let state = app.state::<AppState>();
         let inner = state.inner.lock().map_err(|_| LOCK_ERR.to_string())?;
-        (inner.tray_smart_lid.clone(), inner.tray_caffeine.clone())
+        inner.tray_builtin_items.clone()
     };
-    if let Some(item) = smart_item {
-        if let Err(e) = item.set_checked(status.smart_lid) {
-            eprintln!("mi-settings: tray Smart Lid sync failed: {e}");
-        }
-    }
-    if let Some(item) = caffeine_item {
-        if let Err(e) = item.set_checked(status.caffeine) {
-            eprintln!("mi-settings: tray Caffeine sync failed: {e}");
+    for (id, checked) in [("smart_lid", status.smart_lid), ("caffeine", status.caffeine)] {
+        if let Some(item) = items.get(id) {
+            if let Err(e) = item.set_checked(checked) {
+                eprintln!("mi-settings: tray '{id}' sync failed: {e}");
+            }
         }
     }
 
     app.emit("status", status.clone())
         .map_err(|e| format!("failed to emit status event: {e}"))?;
     Ok(status)
+}
+
+/// Snapshot the built-ins, re-sync their tray check items, emit the
+/// `builtins` event, and return the list. Call after every built-in change.
+pub fn emit_builtins(app: &AppHandle) -> Result<Vec<BuiltinTweak>, String> {
+    let (list, items) = {
+        let state = app.state::<AppState>();
+        let inner = state.inner.lock().map_err(|_| LOCK_ERR.to_string())?;
+        (make_builtins(&inner), inner.tray_builtin_items.clone())
+    };
+
+    for builtin in &list {
+        if let Some(item) = items.get(&builtin.id) {
+            if let Err(e) = item.set_checked(builtin.enabled) {
+                eprintln!("mi-settings: tray '{}' sync failed: {e}", builtin.id);
+            }
+        }
+    }
+
+    app.emit("builtins", list.clone())
+        .map_err(|e| format!("failed to emit builtins event: {e}"))?;
+    Ok(list)
 }
 
 /// Snapshot the tweak list (lastResult included), re-sync the pinned tray

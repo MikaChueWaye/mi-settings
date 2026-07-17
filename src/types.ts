@@ -10,7 +10,7 @@ export interface Status {
   autostart: boolean;
 }
 
-export type Page = "power" | "tweaks" | "appearance" | "general";
+export type Page = "tweaks" | "appearance" | "general";
 
 export interface SelectOption<T extends string | number = number> {
   value: T;
@@ -99,9 +99,71 @@ export interface CustomTweak {
   trigger?: TweakTrigger;
   action?: TweakAction;
 
+  /** Global hotkey, e.g. "Ctrl+Alt+D" (DESIGN3.md §B). Persisted. */
+  hotkey?: string | null;
+
   /** Transient — never persisted to disk. */
   lastResult?: TweakResult | null;
 }
+
+/* ------------------------------------------------------------------ */
+/* v0.3 — Built-in tweaks (see DESIGN3.md §A)                          */
+/* ------------------------------------------------------------------ */
+
+export type BuiltinId = "smart_lid" | "caffeine" | "screen_curtain" | "projection";
+
+/** Mirror of the Rust `BuiltinTweak` payload (serde camelCase) — see DESIGN3.md. */
+export interface BuiltinTweak {
+  id: BuiltinId;
+  enabled: boolean;
+  /** Persisted in settings.json. */
+  pinToTray: boolean;
+  /** e.g. "Ctrl+Alt+D"; persisted in settings.json. */
+  hotkey: string | null;
+  /** Transient — never persisted. */
+  lastResult?: TweakResult | null;
+}
+
+/** Display metadata for built-ins — frontend constants, never persisted. */
+export interface BuiltinInfo {
+  name: string;
+  description: string;
+  icon: GlyphKey;
+}
+
+export const BUILTIN_INFO: Record<BuiltinId, BuiltinInfo> = {
+  smart_lid: {
+    name: "Smart Lid",
+    description:
+      "Keep the TV playing when you close the lid. Automatically switches back to Sleep when no screen is connected.",
+    icon: "bolt",
+  },
+  caffeine: {
+    name: "Caffeine",
+    description: "Keep the PC and screen awake, even without activity.",
+    icon: "sun",
+  },
+  screen_curtain: {
+    name: "Screen curtain",
+    description:
+      "Turns the laptop screen black without touching the display setup — the TV keeps playing, nothing resizes. Leave the lid open.",
+    icon: "moon",
+  },
+  projection: {
+    name: "Watch on TV",
+    description:
+      "Second-screen-only: the TV takes over at its native resolution. With this on, closing the lid causes no adjustment at all. Turn off to return to Duplicate.",
+    icon: "display",
+  },
+};
+
+/** Card order on the Tweaks page (matches the tray order — DESIGN3.md §E). */
+export const BUILTIN_ORDER: BuiltinId[] = [
+  "smart_lid",
+  "caffeine",
+  "screen_curtain",
+  "projection",
+];
 
 /* ------------------------------------------------------------------ */
 /* v0.2 — Appearance (see DESIGN2.md §B)                               */

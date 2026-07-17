@@ -9,10 +9,10 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_autostart::ManagerExt;
 
 use crate::appearance::{self, Appearance};
-use crate::settings::{self, Settings};
-use crate::state::{self, AppState, Status, LOCK_ERR};
+use crate::settings::{self, BuiltinConfig, BUILTIN_IDS};
+use crate::state::{self, AppState, BuiltinTweak, Status, LOCK_ERR};
 use crate::tweaks::{self, CustomTweak, LastResult, TweakKind};
-use crate::{display, power, tray, triggers};
+use crate::{curtain, display, hotkeys, power, projection, tray, triggers};
 
 // ---------------------------------------------------------------------------
 // v1 commands (Smart Lid / lid action / Caffeine / autostart)
@@ -88,10 +88,7 @@ pub fn apply_smart_lid(app: &AppHandle, enabled: bool) -> Result<Status, String>
                 inner.last_applied = Some(desired);
             }
             inner.smart_lid = true;
-            Some(Settings {
-                smart_lid: inner.smart_lid,
-                fallback_action: inner.fallback_action,
-            })
+            Some(state::settings_snapshot(&inner))
         }
         SmartLidPlan::Disable { fallback } => {
             // Safety: hand the lid back to the fallback action.
@@ -99,10 +96,7 @@ pub fn apply_smart_lid(app: &AppHandle, enabled: bool) -> Result<Status, String>
             let mut inner = state.inner.lock().map_err(|_| LOCK_ERR.to_string())?;
             inner.last_applied = None;
             inner.smart_lid = false;
-            Some(Settings {
-                smart_lid: inner.smart_lid,
-                fallback_action: inner.fallback_action,
-            })
+            Some(state::settings_snapshot(&inner))
         }
         SmartLidPlan::Noop => None,
     };
@@ -112,7 +106,9 @@ pub fn apply_smart_lid(app: &AppHandle, enabled: bool) -> Result<Status, String>
             eprintln!("mi-settings: failed to save settings: {e}");
         }
     }
-    state::emit_status(app)
+    let status = state::emit_status(app)?;
+    let _ = state::emit_builtins(app);
+    Ok(status)
 }
 
 pub fn apply_lid_action(app: &AppHandle, action: u32) -> Result<Status, String> {
@@ -127,15 +123,12 @@ pub fn apply_lid_action(app: &AppHandle, action: u32) -> Result<Status, String> 
     };
     if owned_by_user {
         power::write_lid_action(action)?;
-        let mut to_save: Option<Settings> = None;
+        let mut to_save: Option<settings::Settings> = None;
         {
             let mut inner = state.inner.lock().map_err(|_| LOCK_ERR.to_string())?;
             if !inner.smart_lid {
                 inner.fallback_action = action;
-                to_save = Some(Settings {
-                    smart_lid: inner.smart_lid,
-                    fallback_action: inner.fallback_action,
-                });
+                to_save = Some(state::settings_snapshot(&inner));
             }
         }
         if let Some(to_save) = to_save {
@@ -159,7 +152,9 @@ pub fn apply_caffeine(app: &AppHandle, enabled: bool) -> Result<Status, String> 
             inner.caffeine = enabled;
         }
     }
-    state::emit_status(app)
+    let status = state::emit_status(app)?;
+    let _ = state::emit_builtins(app);
+    Ok(status)
 }
 
 pub fn apply_autostart(app: &AppHandle, enabled: bool) -> Result<Status, String> {
@@ -188,6 +183,11 @@ pub fn list_tweaks(app: AppHandle) -> Result<Vec<CustomTweak>, String> {
 pub fn upsert_tweak(app: AppHandle, tweak: CustomTweak) -> Result<Vec<CustomTweak>, String> {
     let mut tweak = tweak;
     tweaks::validate(&tweak)?;
+    // Normalize + validate the hotkey before anything is persisted.
+    tweak.hotkey = tweak.hotkey.filter(|h| !h.trim().is_empty());
+    if let Some(hotkey) = tweak.hotkey.as_deref() {
+        hotkeys::check_conflict(&app, &tweak.id, hotkey)?;
+    }
     if tweak.id.trim().is_empty() {
         tweak.id = tweaks::new_id();
     }
@@ -219,6 +219,7 @@ pub fn upsert_tweak(app: AppHandle, tweak: CustomTweak) -> Result<Vec<CustomTwea
     if let Err(e) = tray::rebuild_menu(&app) {
         eprintln!("mi-settings: tray menu rebuild failed: {e}");
     }
+    hotkeys::resync(&app);
     state::emit_tweaks(&app)
 }
 
@@ -241,6 +242,7 @@ pub fn delete_tweak(app: AppHandle, id: String) -> Result<Vec<CustomTweak>, Stri
     if let Err(e) = tray::rebuild_menu(&app) {
         eprintln!("mi-settings: tray menu rebuild failed: {e}");
     }
+    hotkeys::resync(&app);
     state::emit_tweaks(&app)
 }
 
@@ -375,6 +377,196 @@ pub fn apply_tweak_enabled(
         }
     }
     state::emit_tweaks(app)
+}
+
+// ---------------------------------------------------------------------------
+// v0.3 built-in tweak commands
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn list_builtins(app: AppHandle) -> Result<Vec<BuiltinTweak>, String> {
+    let state = app.state::<AppState>();
+    let inner = state.inner.lock().map_err(|_| LOCK_ERR.to_string())?;
+    Ok(state::make_builtins(&inner))
+}
+
+/// Async on purpose: the curtain runs 5 s scripts and Smart Lid writes
+/// power settings — never on the main thread.
+#[tauri::command]
+pub async fn set_builtin_enabled(
+    app: AppHandle,
+    id: String,
+    enabled: bool,
+) -> Result<Vec<BuiltinTweak>, String> {
+    tauri::async_runtime::spawn_blocking(move || apply_builtin_enabled(&app, &id, enabled))
+        .await
+        .map_err(|e| format!("builtin worker failed: {e}"))?
+}
+
+#[tauri::command]
+pub fn configure_builtin(
+    app: AppHandle,
+    id: String,
+    pin_to_tray: bool,
+    hotkey: Option<String>,
+) -> Result<Vec<BuiltinTweak>, String> {
+    if !BUILTIN_IDS.contains(&id.as_str()) {
+        return Err(format!("unknown builtin id '{id}'"));
+    }
+    let hotkey = hotkey.filter(|h| !h.trim().is_empty());
+    if let Some(hotkey) = hotkey.as_deref() {
+        hotkeys::check_conflict(&app, &id, hotkey)?;
+    }
+
+    let to_save = {
+        let state = app.state::<AppState>();
+        let mut inner = state.inner.lock().map_err(|_| LOCK_ERR.to_string())?;
+        inner
+            .builtin_config
+            .insert(id.clone(), BuiltinConfig { pin_to_tray, hotkey });
+        state::settings_snapshot(&inner)
+    };
+    if let Err(e) = settings::save(&app, &to_save) {
+        eprintln!("mi-settings: failed to save settings: {e}");
+    }
+    if let Err(e) = tray::rebuild_menu(&app) {
+        eprintln!("mi-settings: tray menu rebuild failed: {e}");
+    }
+    hotkeys::resync(&app);
+    state::emit_builtins(&app)
+}
+
+/// Shared core for the `set_builtin_enabled` command, the tray menu, and
+/// global hotkeys. Smart Lid and Caffeine route through their existing v1
+/// cores (one code path); the curtain and projection are handled here with
+/// the usual snapshot -> I/O -> re-lock discipline. Apply failures return
+/// Ok with `lastResult.ok = false` and the toggle unchanged.
+pub fn apply_builtin_enabled(
+    app: &AppHandle,
+    id: &str,
+    enabled: bool,
+) -> Result<Vec<BuiltinTweak>, String> {
+    match id {
+        "smart_lid" => {
+            apply_smart_lid(app, enabled)?; // emits status + builtins
+        }
+        "caffeine" => {
+            apply_caffeine(app, enabled)?; // emits status + builtins
+        }
+        "screen_curtain" => return apply_curtain(app, enabled),
+        "projection" => return apply_projection(app, enabled),
+        _ => return Err(format!("unknown builtin id '{id}'")),
+    }
+    let state = app.state::<AppState>();
+    let inner = state.inner.lock().map_err(|_| LOCK_ERR.to_string())?;
+    Ok(state::make_builtins(&inner))
+}
+
+fn apply_curtain(app: &AppHandle, enabled: bool) -> Result<Vec<BuiltinTweak>, String> {
+    let state = app.state::<AppState>();
+    let current = {
+        let inner = state.inner.lock().map_err(|_| LOCK_ERR.to_string())?;
+        inner.screen_curtain
+    };
+    if current == enabled {
+        return state::emit_builtins(app); // idempotent; re-syncs tray/UI
+    }
+
+    if enabled {
+        // Remember what to restore, then darken — all outside the lock.
+        let previous = curtain::read_brightness().ok();
+        let result = curtain::set_brightness(0);
+        let mut inner = state.inner.lock().map_err(|_| LOCK_ERR.to_string())?;
+        match result {
+            Ok(()) => {
+                inner.screen_curtain = true;
+                if previous.is_some() {
+                    inner.prev_brightness = previous;
+                }
+                let message = match previous {
+                    Some(level) => format!("panel dark (was {level}%)"),
+                    None => "panel dark".to_string(),
+                };
+                inner
+                    .builtin_results
+                    .insert(id_key(), LastResult { ok: true, message });
+            }
+            Err(message) => {
+                inner
+                    .builtin_results
+                    .insert(id_key(), LastResult { ok: false, message });
+            }
+        }
+    } else {
+        let restore = {
+            let inner = state.inner.lock().map_err(|_| LOCK_ERR.to_string())?;
+            inner.prev_brightness.unwrap_or(curtain::DEFAULT_RESTORE)
+        };
+        let result = curtain::set_brightness(restore);
+        let mut inner = state.inner.lock().map_err(|_| LOCK_ERR.to_string())?;
+        match result {
+            Ok(()) => {
+                inner.screen_curtain = false;
+                inner.prev_brightness = None;
+                inner.builtin_results.insert(
+                    id_key(),
+                    LastResult {
+                        ok: true,
+                        message: format!("brightness restored to {restore}%"),
+                    },
+                );
+            }
+            Err(message) => {
+                inner
+                    .builtin_results
+                    .insert(id_key(), LastResult { ok: false, message });
+            }
+        }
+    }
+    return state::emit_builtins(app);
+
+    fn id_key() -> String {
+        "screen_curtain".to_string()
+    }
+}
+
+fn apply_projection(app: &AppHandle, enabled: bool) -> Result<Vec<BuiltinTweak>, String> {
+    let state = app.state::<AppState>();
+    let current = {
+        let inner = state.inner.lock().map_err(|_| LOCK_ERR.to_string())?;
+        inner.projection
+    };
+    if current == enabled {
+        return state::emit_builtins(app);
+    }
+
+    // Topology switch outside the lock.
+    let result = projection::set_external_only(enabled);
+    {
+        let mut inner = state.inner.lock().map_err(|_| LOCK_ERR.to_string())?;
+        match result {
+            Ok(()) => {
+                inner.projection = enabled;
+                inner.builtin_results.insert(
+                    "projection".to_string(),
+                    LastResult {
+                        ok: true,
+                        message: if enabled {
+                            "external display only".to_string()
+                        } else {
+                            "back to Duplicate".to_string()
+                        },
+                    },
+                );
+            }
+            Err(message) => {
+                inner
+                    .builtin_results
+                    .insert("projection".to_string(), LastResult { ok: false, message });
+            }
+        }
+    }
+    state::emit_builtins(app)
 }
 
 // ---------------------------------------------------------------------------

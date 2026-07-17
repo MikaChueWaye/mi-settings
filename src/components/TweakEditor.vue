@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { useTweaks } from "../composables/useTweaks";
 import ConfirmModal from "./ConfirmModal.vue";
+import HotkeyField from "./HotkeyField.vue";
 import IconGlyph from "./IconGlyph.vue";
 import SelectMenu from "./SelectMenu.vue";
 import { GLYPH_KEYS } from "../types";
@@ -40,6 +41,7 @@ interface Draft {
   icon: GlyphKey;
   kind: TweakKind;
   pinToTray: boolean;
+  hotkey: string | null;
   // Script fields — the tweak itself (kind script) or the rule action.
   onScript: string;
   offScript: string;
@@ -65,6 +67,7 @@ function draftFrom(t: CustomTweak | null): Draft {
     icon: "sparkles",
     kind: "script",
     pinToTray: false,
+    hotkey: null,
     onScript: "",
     offScript: "",
     regRoot: "HKCU",
@@ -86,6 +89,7 @@ function draftFrom(t: CustomTweak | null): Draft {
   d.icon = t.icon;
   d.kind = t.kind;
   d.pinToTray = t.pinToTray;
+  d.hotkey = t.hotkey ?? null;
 
   if (t.kind === "rule") {
     const trigger = t.trigger;
@@ -284,6 +288,7 @@ function buildTweak(): CustomTweak {
     icon: draft.icon,
     kind: draft.kind,
     pinToTray: draft.pinToTray,
+    hotkey: draft.hotkey,
     enabled: props.tweak?.enabled ?? false,
     lastResult: null,
   };
@@ -662,10 +667,16 @@ onBeforeUnmount(() => {
         </div>
 
         <footer class="editor-footer">
-          <label class="pin-check">
-            <input v-model="draft.pinToTray" type="checkbox" />
-            <span>Pin to tray</span>
-          </label>
+          <div class="footer-config">
+            <label class="pin-check">
+              <input v-model="draft.pinToTray" type="checkbox" />
+              <span>Pin to tray</span>
+            </label>
+            <div class="hotkey-wrap">
+              <span class="hotkey-label">Hotkey</span>
+              <HotkeyField v-model="draft.hotkey" />
+            </div>
+          </div>
           <div class="footer-actions">
             <button class="btn-ghost" type="button" @click="requestClose">Cancel</button>
             <button
@@ -839,6 +850,13 @@ onBeforeUnmount(() => {
   border-top: 1px solid var(--hairline);
 }
 
+.footer-config {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+}
+
 .pin-check {
   display: inline-flex;
   align-items: center;
@@ -846,6 +864,19 @@ onBeforeUnmount(() => {
   font-size: 0.893rem;
   color: var(--muted);
   cursor: pointer;
+  white-space: nowrap;
+}
+
+.hotkey-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.hotkey-label {
+  font-size: 0.857rem;
+  font-weight: 500;
+  color: var(--muted);
 }
 
 .footer-actions {
